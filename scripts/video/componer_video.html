@@ -1,0 +1,97 @@
+<!doctype html>
+<!-- Arma el video del recorrido (lo abre scripts/grabar_video.py): varias pantallas de teléfono lado a lado,
+     un subtítulo por paso y una tarjeta final. Lee linea.json (cuadros, textos y colores del proyecto) desde el
+     servidor local del script y le devuelve la portada y el video por POST. -->
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<style>body { margin: 0; background: #000; }</style>
+</head>
+<body>
+<canvas id="lienzo" width="1280" height="720"></canvas>
+<script>
+const W = 1280, H = 720;
+const lienzo = document.getElementById("lienzo"), ctx = lienzo.getContext("2d");
+const redondeado = (x, y, w, h, r) => { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); };
+const cargar = (src) => new Promise((ok, mal) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => mal(new Error("no cargó " + src)); i.src = src; });
+const enviar = (nombre, blob) => fetch("/" + nombre, { method: "POST", body: blob });
+
+(async () => {
+  try {
+    const cfg = await (await fetch("linea.json")).json();
+    const { fps, cuadros, etiquetas, marca } = cfg;
+    const C = marca.colores, F = marca.fuente;
+    const n = etiquetas.length, ESCALA = 0.72, TW = cfg.ancho * ESCALA, TH = cfg.alto * ESCALA, HUECO = 44, Y_TEL = 104;
+    const X0 = (W - (n * TW + (n - 1) * HUECO)) / 2;
+
+    const cabecera = () => {
+      ctx.fillStyle = C.fondo; ctx.fillRect(0, 0, W, H);
+      ctx.textAlign = "left"; ctx.fillStyle = C.acento; ctx.font = `800 30px ${F}`; ctx.fillText(marca.nombre, 44, 52);
+      const ancho = ctx.measureText(marca.nombre).width;
+      ctx.fillStyle = C.suave; ctx.font = `500 17px ${F}`; ctx.fillText(marca.subtitulo, 44 + ancho + 16, 51);
+    };
+    const telefono = (img, i) => {
+      const x = X0 + i * (TW + HUECO);
+      ctx.fillStyle = C.texto; ctx.font = `700 17px ${F}`; ctx.textAlign = "center"; ctx.fillText(etiquetas[i], x + TW / 2, Y_TEL - 14);
+      ctx.save(); ctx.shadowColor = "rgba(0,0,0,.18)"; ctx.shadowBlur = 18; ctx.shadowOffsetY = 6;
+      ctx.fillStyle = C.marco; redondeado(x - 8, Y_TEL - 8, TW + 16, TH + 16, 26); ctx.fill(); ctx.restore();
+      ctx.save(); redondeado(x, Y_TEL, TW, TH, 18); ctx.clip(); ctx.drawImage(img, x, Y_TEL, TW, TH); ctx.restore();
+    };
+    const pasos = [...new Set(cuadros.map((c) => c.paso))];
+    const subtitulo = (c) => {
+      const y = Y_TEL + TH + 46;
+      ctx.textAlign = "center"; ctx.fillStyle = C.texto; ctx.font = `700 23px ${F}`; ctx.fillText(c.paso, W / 2, y);
+      ctx.textAlign = "left"; ctx.fillStyle = C.acento; ctx.font = `700 15px ${F}`; ctx.fillText(`${pasos.indexOf(c.paso) + 1}/${pasos.length}`, 44, y);
+      if (c.rapido) { ctx.textAlign = "right"; ctx.fillStyle = C.suave; ctx.font = `600 15px ${F}`; ctx.fillText("▶▶ acelerado", W - 44, y); }
+    };
+    const tarjetaFinal = () => {
+      ctx.fillStyle = C.fondo; ctx.fillRect(0, 0, W, H); ctx.textAlign = "center";
+      ctx.fillStyle = C.acento; ctx.font = `800 56px ${F}`; ctx.fillText(marca.nombre, W / 2, 270);
+      marca.final.forEach((linea, k) => {
+        ctx.fillStyle = k === marca.final.length - 1 ? C.texto : (k === 0 ? C.texto : C.suave);
+        ctx.font = k === 0 ? `600 24px ${F}` : (k === marca.final.length - 1 ? `700 24px ${F}` : `500 21px ${F}`);
+        ctx.fillText(linea, W / 2, 330 + k * 46);
+      });
+    };
+
+    if (marca.archivo_fuente) {
+      const cara = new FontFace(F, `url(${marca.archivo_fuente})`, { weight: "200 800" });
+      document.fonts.add(await cara.load());
+    }
+    const nombres = [...new Set(cuadros.flatMap((c) => c.archivos))];
+    const imagenes = new Map();
+    for (let i = 0; i < nombres.length; i += 24) {
+      const lote = nombres.slice(i, i + 24);
+      (await Promise.all(lote.map(cargar))).forEach((img, k) => imagenes.set(lote[k], img));
+    }
+    const dibujar = (c) => { cabecera(); c.archivos.forEach((a, i) => telefono(imagenes.get(a), i)); subtitulo(c); };
+
+    const portada = cuadros.find((c) => c.paso === marca.paso_portada) ?? cuadros[Math.floor(cuadros.length / 2)];
+    dibujar(portada);
+    await enviar("portada.jpg", await new Promise((ok) => lienzo.toBlob(ok, "image/jpeg", 0.9)));
+
+    const tipos = ["video/mp4;codecs=avc1.42E01F", "video/mp4", "video/webm;codecs=vp9", "video/webm"];
+    const tipo = tipos.find((t) => MediaRecorder.isTypeSupported(t));
+    const ext = tipo.startsWith("video/mp4") ? "mp4" : "webm";
+    const grabador = new MediaRecorder(lienzo.captureStream(fps), { mimeType: tipo, videoBitsPerSecond: 4_000_000 });
+    const partes = [];
+    grabador.ondataavailable = (e) => e.data.size && partes.push(e.data);
+    const terminado = new Promise((ok) => (grabador.onstop = ok));
+    dibujar(cuadros[0]);
+    grabador.start(1000);
+    const inicio = performance.now(), paso = 1000 / fps, finales = Math.round(3 * fps);
+    for (let k = 0; k < cuadros.length + finales; k++) {
+      if (k < cuadros.length) dibujar(cuadros[k]); else tarjetaFinal();
+      const espera = inicio + (k + 1) * paso - performance.now();
+      if (espera > 0) await new Promise((ok) => setTimeout(ok, espera));
+    }
+    grabador.stop();
+    await terminado;
+    await enviar("recorrido." + ext, new Blob(partes, { type: tipo }));
+  } catch (e) {
+    window.__error = String(e && e.stack || e);
+  }
+})();
+</script>
+</body>
+</html>
